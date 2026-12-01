@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metabot"
+version = "0.1.0"
+description = "Telegram-бот для чтения метаданных файлов и работы с ними"
+readme = "README.md"
+requires-python = ">=3.15"
+dependencies = [
+    "aiogram>=3.13,<4",
+    "aiohttp>=3.9,<4",
+    "Pillow>=11,<14",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "mypy>=1.12,<3"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.15"
+strict = true
