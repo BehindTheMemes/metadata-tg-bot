@@ -4,12 +4,11 @@ from struct import error as StructError
 
 from PIL import ExifTags, Image
 
+from metabot.documents import DocumentInfo, looks_like_docx, read_docx, read_pdf
+from metabot.errors import MetadataReadError as MetadataReadError
+
 
 JPEG_EXTENSIONS = {".jpg", ".jpeg", ".jpe", ".jfif"}
-
-
-class MetadataReadError(Exception):
-    """Не удалось прочитать метаданные предполагаемого JPEG."""
 
 
 @dataclass
@@ -25,6 +24,7 @@ class FileCard:
     size_bytes: int
     jpeg: JpegInfo | None = None
     note: str | None = None
+    document: DocumentInfo | None = None
 
     @property
     def extension(self) -> str:
@@ -54,13 +54,19 @@ def read_jpeg(path: Path) -> JpegInfo:
 def extract_metadata(path: Path, original_name: str) -> FileCard:
     card = FileCard(name=original_name, size_bytes=path.stat().st_size)
     with path.open("rb") as source:
-        header = source.read(3)
+        header = source.read(5)
 
-    if card.extension in JPEG_EXTENSIONS or header == b"\xff\xd8\xff":
-        try:
+    try:
+        if header.startswith(b"\xff\xd8\xff"):
             card.jpeg = read_jpeg(path)
-        except MetadataReadError as error:
-            card.note = str(error)
+        elif header == b"%PDF-" or card.extension == ".pdf":
+            card.document = read_pdf(path)
+        elif card.extension == ".docx" or (header.startswith(b"PK\x03\x04") and looks_like_docx(path)):
+            card.document = read_docx(path)
+        elif card.extension in JPEG_EXTENSIONS:
+            card.jpeg = read_jpeg(path)
+    except MetadataReadError as error:
+        card.note = str(error)
     return card
 
 
@@ -79,6 +85,14 @@ def format_card(card: FileCard) -> str:
             f"Модель камеры: {model[:250]}",
             f"Дата съёмки: {taken_at[:250]}",
         ])
+    if card.document is not None:
+        document = card.document
+        lines.append(f"Формат: {document.format}")
+        for label, value in (
+            ("Название", document.title), ("Автор", document.author),
+            ("Дата создания", document.created_at), ("Дата изменения", document.modified_at),
+        ):
+            lines.append(f"{label}: {(value or 'не указано')[:250]}")
     if card.note:
         lines.append(card.note)
     return "\n".join(lines)

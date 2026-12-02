@@ -12,10 +12,12 @@ dependencies = [
     "aiogram>=3.13,<4",
     "aiohttp>=3.9,<4",
     "Pillow>=11,<14",
+    "pypdf>=6,<8",
+    "defusedxml>=0.7.1,<1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "mypy>=1.12,<3"]
+dev = ["pytest>=8,<10", "mypy>=1.12,<3", "types-defusedxml"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
