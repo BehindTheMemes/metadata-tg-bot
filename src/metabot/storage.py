@@ -1,0 +1,111 @@
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from metabot.metadata import FileCard
+
+
+PAGE_SIZE = 10
+
+
+@dataclass
+class HistoryItem:
+    """id — номер файла в истории конкретного пользователя."""
+
+    id: int
+    name: str
+    size_bytes: int
+    uploaded_at: str
+
+
+def init_db(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as connection, connection:
+        # DDL и перенос старых записей должны завершиться одной транзакцией.
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS files (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                file_number INTEGER NOT NULL CHECK (file_number > 0),
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                uploaded_at TEXT NOT NULL,
+                name TEXT NOT NULL,
+                extension TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                format TEXT,
+                width INTEGER, height INTEGER, camera_model TEXT, taken_at TEXT,
+                title TEXT, author TEXT, created_at TEXT, modified_at TEXT,
+                note TEXT,
+                UNIQUE (user_id, chat_id, message_id)
+            )
+        """)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(files)")}
+        if "file_number" not in columns:
+            connection.execute("""
+                ALTER TABLE files ADD COLUMN file_number INTEGER NOT NULL DEFAULT 1 CHECK (file_number > 0)
+            """)
+            connection.execute("""
+                WITH numbered AS (
+                    SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id) AS number
+                    FROM files
+                )
+                UPDATE files SET file_number = (
+                    SELECT number FROM numbered WHERE numbered.id = files.id
+                )
+            """)
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS files_owner_number ON files(user_id, file_number)
+        """)
+
+
+def save_card(path: Path, *, user_id: int, chat_id: int, message_id: int,
+              uploaded_at: datetime, card: FileCard) -> int:
+    """Сохранить карточку и вернуть личный номер файла."""
+    jpeg, doc = card.jpeg, card.document
+    width, height = jpeg.resolution if jpeg else (None, None)
+    file_format = doc.format if doc else None
+    if jpeg:
+        file_format = "JPEG"
+    fields = (
+        user_id, chat_id, message_id, uploaded_at.astimezone(UTC).isoformat(),
+        card.name, card.extension, card.size_bytes, file_format,
+        width, height, jpeg.camera_model if jpeg else None, jpeg.taken_at if jpeg else None,
+        doc.title if doc else None, doc.author if doc else None,
+        doc.created_at if doc else None, doc.modified_at if doc else None, card.note, user_id,
+    )
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("""
+            INSERT INTO files (
+                user_id, chat_id, message_id, uploaded_at, name, extension, size_bytes,
+                format, width, height, camera_model, taken_at, title, author, created_at, modified_at, note,
+                file_number
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                (SELECT COALESCE(MAX(file_number), 0) + 1 FROM files WHERE user_id = ?)
+            )
+            ON CONFLICT (user_id, chat_id, message_id) DO UPDATE SET
+                format = excluded.format, width = excluded.width, height = excluded.height,
+                camera_model = excluded.camera_model, taken_at = excluded.taken_at,
+                title = excluded.title, author = excluded.author, created_at = excluded.created_at,
+                modified_at = excluded.modified_at, note = excluded.note
+            WHERE files.note IS NOT NULL AND excluded.note IS NULL
+        """, fields)
+        row = connection.execute("""
+            SELECT file_number FROM files WHERE user_id = ? AND chat_id = ? AND message_id = ?
+        """, (user_id, chat_id, message_id)).fetchone()
+        return int(row[0])
+
+
+def list_files(path: Path, user_id: int, page: int = 1) -> tuple[list[HistoryItem], bool]:
+    if page < 1:
+        raise ValueError("Номер страницы должен быть положительным.")
+    with closing(sqlite3.connect(path)) as connection:
+        rows = connection.execute("""
+            SELECT file_number, name, size_bytes, uploaded_at
+            FROM files WHERE user_id = ?
+            ORDER BY file_number DESC LIMIT ? OFFSET ?
+        """, (user_id, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
+    items = [HistoryItem(*row) for row in rows[:PAGE_SIZE]]
+    return items, len(rows) > PAGE_SIZE
