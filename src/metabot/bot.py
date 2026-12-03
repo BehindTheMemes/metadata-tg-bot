@@ -10,44 +10,110 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import Message
 from aiohttp import ClientError
 
+from metabot.filters import FileFilter, parse_options
 from metabot.metadata import FileCard, extract_metadata, format_card
-from metabot.storage import init_db, list_files, save_card
+from metabot.stats import FormatStats, format_stats
+from metabot.storage import PAGE_SIZE, HistoryItem, init_db, list_files, save_card
 
 
 DOWNLOAD_LIMIT = 4 * 1024 * 1024 * 1024
 dp = Dispatcher()
+FILTER_HELP = (
+    "Поиск по своим файлам. Условия можно сочетать. Размер — в байтах.\n"
+    "/filter format=pdf author=SergeyT max_size=100000\n"
+    '/filter author="Хирьянова К.А."\n'
+    '/filter author="" — файлы без автора\n'
+    "/filter format=docx modified=2026-12-03\n"
+    "/filter created=2026-11-01..2026-12-01 min_size=1000\n"
+    "Поддерживаются открытые границы дат. Для следующей страницы добавь page=2.\n"
+    "/stats принимает те же условия."
+)
 
 
 @dp.message(CommandStart())
 async def start(message: Message) -> None:
-    await message.answer("Пришли файл как документ. Я читаю EXIF у JPEG и свойства PDF и DOCX. История — /files.")
+    await message.answer(
+        "Пришли файл как документ. Я читаю EXIF у JPEG и свойства PDF и DOCX.\n"
+        "/files — история, /filter — поиск, /stats — статистика."
+    )
 
 
-@dp.message(Command("files"))
-async def history(message: Message, command: CommandObject, db_path: Path) -> None:
-    if message.chat.type != "private" or message.from_user is None:
-        await message.answer("Открой личный чат с ботом и отправь /files.")
-        return
-    argument = (command.args or "1").strip()
-    if not (argument.isascii() and argument.isdigit() and len(argument) <= 9 and int(argument) >= 1):
-        await message.answer("Укажи номер страницы, например /files 2.")
-        return
-    page = int(argument)
-    try:
-        items, has_more = await asyncio.to_thread(list_files, db_path, message.from_user.id, page)
-    except sqlite3.Error:
-        await message.answer("Не удалось открыть историю. Попробуй позже.")
-        return
-    if not items:
-        await message.answer("История пока пуста. Пришли документ." if page == 1 else "На этой странице нет файлов.")
-        return
-    lines = [f"Твои файлы · страница {page}"]
+def file_lines(items: list[HistoryItem]) -> list[str]:
+    lines = []
     for item in items:
         name = " ".join(item.name.split())[:100]
         lines.append(f"Файл №{item.id} · {name} · {item.size_bytes} байт · {item.uploaded_at[:10]} UTC")
-    if has_more:
-        lines.append(f"Следующая страница: /files {page + 1}")
-    await message.answer("\n".join(lines))
+    return lines
+
+
+def stats_text(groups: list[FormatStats], page: int) -> str:
+    start = (page - 1) * PAGE_SIZE
+    current = groups[start:start + PAGE_SIZE]
+    if not current:
+        return "На этой странице нет форматов."
+    count = sum(group.count for group in groups)
+    total = sum(group.total_bytes for group in groups)
+    lines = [f"Файлов: {count} · общий размер: {total:,} Б".replace(",", " ")]
+    for group in current:
+        label = " ".join(group.format.split())[:100]
+        size = f"{group.total_bytes:,}".replace(",", " ")
+        mean = f"{group.mean_bytes:,.2f}".replace(",", " ").replace(".", ",")
+        lines.append(f"{label} · файлов: {group.count} · сумма: {size} Б · среднее: {mean} Б")
+    if start + PAGE_SIZE < len(groups):
+        lines.append(f"Следующая страница: повтори команду с page={page + 1}.")
+    return "\n".join(lines)
+
+
+def history_report(path: Path, user_id: int, action: str, filters: FileFilter, page: int) -> str:
+    if action == "stats":
+        groups = format_stats(path, user_id, filters)
+        if groups:
+            return stats_text(groups, page)
+    else:
+        items, has_more = list_files(path, user_id, page, filters=filters)
+        if items:
+            title = "Твои файлы" if action == "files" else "Результаты поиска"
+            lines = [f"{title} · страница {page}", *file_lines(items)]
+            if has_more:
+                next_page = f"/files {page + 1}" if action == "files" else f"повтори команду с page={page + 1}."
+                lines.append(f"Следующая страница: {next_page}")
+            return "\n".join(lines)
+    if page > 1:
+        return "На этой странице нет файлов."
+    if filters == FileFilter():
+        return "История пока пуста. Пришли документ."
+    return "По этим условиям файлов нет."
+
+
+@dp.message(Command("files", "filter", "stats"))
+async def history(message: Message, command: CommandObject, db_path: Path) -> None:
+    action = command.command
+    if message.chat.type != "private" or message.from_user is None:
+        await message.answer(f"Открой личный чат с ботом и отправь /{action}.")
+        return
+    arguments = (command.args or "").strip()
+    user_id = message.from_user.id
+    if action == "files":
+        argument = arguments or "1"
+        if not (argument.isascii() and argument.isdigit() and len(argument) <= 9 and int(argument) >= 1):
+            await message.answer("Укажи номер страницы, например /files 2.")
+            return
+        filters, page = FileFilter(), int(argument)
+    else:
+        if action == "filter" and not arguments:
+            await message.answer(FILTER_HELP)
+            return
+        try:
+            filters, page = parse_options(arguments)
+        except ValueError as error:
+            await message.answer(str(error))
+            return
+
+    try:
+        text = await asyncio.to_thread(history_report, db_path, user_id, action, filters, page)
+    except sqlite3.Error:
+        text = "Не удалось открыть историю. Попробуй позже."
+    await message.answer(text)
 
 
 @dp.message(F.document)
