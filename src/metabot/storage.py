@@ -1,9 +1,11 @@
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from metabot.filters import FileFilter, format_label
 from metabot.metadata import FileCard
 
 
@@ -98,14 +100,53 @@ def save_card(path: Path, *, user_id: int, chat_id: int, message_id: int,
         return int(row[0])
 
 
-def list_files(path: Path, user_id: int, page: int = 1) -> tuple[list[HistoryItem], bool]:
+@contextmanager
+def history_connection(path: Path) -> Iterator[sqlite3.Connection]:
+    with closing(sqlite3.connect(path)) as connection:
+        connection.create_function("format_label", 2, format_label, deterministic=True)
+        connection.create_function("casefold", 1, str.casefold, deterministic=True)
+        yield connection
+
+
+def history_conditions(user_id: int, filters: FileFilter) -> tuple[str, list[str | int]]:
+    clauses = ["user_id = ?"]
+    values: list[str | int] = [user_id]
+    if filters.format is not None:
+        clauses.append("casefold(format_label(format, extension)) = ?")
+        values.append(format_label(None, filters.format).casefold())
+    if filters.author is not None:
+        clauses.append("casefold(COALESCE(author, '')) = ?")
+        values.append(filters.author.casefold())
+    if filters.min_size is not None:
+        clauses.append("size_bytes >= ?")
+        values.append(filters.min_size)
+    if filters.max_size is not None:
+        clauses.append("size_bytes <= ?")
+        values.append(filters.max_size)
+    for field, bounds in (("created_at", filters.created), ("modified_at", filters.modified)):
+        if bounds is None:
+            continue
+        start, end = bounds
+        # Первые 10 символов — календарный день в часовом поясе документа.
+        if start is not None:
+            clauses.append(f"substr({field}, 1, 10) >= ?")
+            values.append(start)
+        if end is not None:
+            clauses.append(f"substr({field}, 1, 10) <= ?")
+            values.append(end)
+    return " AND ".join(clauses), values
+
+
+def list_files(path: Path, user_id: int, page: int = 1, *,
+               filters: FileFilter = FileFilter()) -> tuple[list[HistoryItem], bool]:
     if page < 1:
         raise ValueError("Номер страницы должен быть положительным.")
-    with closing(sqlite3.connect(path)) as connection:
-        rows = connection.execute("""
+    where, values = history_conditions(user_id, filters)
+    with history_connection(path) as connection:
+        rows = connection.execute(f"""
             SELECT file_number, name, size_bytes, uploaded_at
-            FROM files WHERE user_id = ?
+            FROM files WHERE {where}
             ORDER BY file_number DESC LIMIT ? OFFSET ?
-        """, (user_id, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
+        """, [*values, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE]).fetchall()
     items = [HistoryItem(*row) for row in rows[:PAGE_SIZE]]
     return items, len(rows) > PAGE_SIZE
