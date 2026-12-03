@@ -1,3 +1,4 @@
+import secrets
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -61,6 +62,47 @@ def init_db(path: Path) -> None:
         connection.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS files_owner_number ON files(user_id, file_number)
         """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS history_clear_requests (
+                user_id INTEGER PRIMARY KEY, token TEXT NOT NULL, last_id INTEGER NOT NULL
+            )
+        """)
+
+
+def prepare_history_clear(path: Path, user_id: int) -> tuple[str, int] | None:
+    """Запомнить, какие записи уже существовали в момент выдачи кнопок."""
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        count, last_id = connection.execute(
+            "SELECT COUNT(*), MAX(id) FROM files WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if not count:
+            return None
+        token = secrets.token_hex(12)
+        connection.execute("""
+            INSERT INTO history_clear_requests (user_id, token, last_id) VALUES (?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE SET token = excluded.token, last_id = excluded.last_id
+        """, (user_id, token, last_id))
+        return token, count
+
+
+def finish_history_clear(path: Path, user_id: int, token: str, *, delete: bool) -> int | None:
+    """Вернуть число удалённых записей. None означает устаревший или чужой запрос."""
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        request = connection.execute(
+            "SELECT last_id FROM history_clear_requests WHERE user_id = ? AND token = ?",
+            (user_id, token),
+        ).fetchone()
+        if request is None:
+            return None
+        connection.execute("DELETE FROM history_clear_requests WHERE user_id = ?", (user_id,))
+        if not delete:
+            return 0
+        result = connection.execute(
+            "DELETE FROM files WHERE user_id = ? AND id <= ?", (user_id, request[0])
+        )
+        return result.rowcount
 
 
 def save_card(path: Path, *, user_id: int, chat_id: int, message_id: int,

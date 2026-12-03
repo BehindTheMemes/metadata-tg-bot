@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot
-from aiogram.types import Update
+from aiogram.types import InlineKeyboardMarkup, Update
 
 from metabot.bot import dp, history_report
 from metabot.filters import FileFilter
@@ -31,8 +31,40 @@ async def check_commands(path: Path) -> None:
             assert answers.await_args is not None
             return str(answers.await_args.args[0])
 
-        with patch("aiogram.types.Message.answer", answers):
-            assert "max_size" in await send("/filter")
+        acknowledgements, edits = AsyncMock(), AsyncMock()
+
+        async def click(data: str, user: int = 1, *, group: bool = False) -> str | None:
+            update = Update.model_validate({"update_id": 10, "callback_query": {
+                "id": "q", "chat_instance": "test", "data": data,
+                "from": {"id": user, "first_name": "Ученик", "is_bot": False},
+                "message": {"message_id": 15, "date": 1796202000,
+                            "chat": {"id": -17 if group else user, "type": "group" if group else "private"}},
+            }})
+            acknowledgements.reset_mock()
+            edits.reset_mock()
+            await dp.feed_update(bot, update, db_path=path)
+            acknowledgements.assert_awaited_once()
+            return str(edits.await_args.args[0]) if edits.await_args else None
+
+        def choice(label: str) -> str:
+            assert answers.await_args is not None
+            markup = answers.await_args.kwargs["reply_markup"]
+            assert isinstance(markup, InlineKeyboardMarkup)
+            for row in markup.inline_keyboard:
+                for button in row:
+                    if button.text == label and button.callback_data:
+                        return button.callback_data
+            raise AssertionError(f"Нет кнопки {label}")
+
+        with (patch("aiogram.types.Message.answer", answers),
+              patch("aiogram.types.CallbackQuery.answer", acknowledgements),
+              patch("aiogram.types.Message.edit_text", edits)):
+            help_text = await send("/filter")
+            bad_quotes = await send('/filter author="текст')
+            assert "max_size" in help_text and "DemoTeam" in help_text
+            for text in (help_text, bad_quotes):
+                assert 'author="Учебная группа"' in text
+                assert "Хирьянова" not in text and "SergeyT" not in text
             reply = await send('/filter author="Хирьянова К.А." format=docx')
             assert "Файл №5 · review.docx" in reply and "report.docx" not in reply
             assert "Файл №1 · report.pdf" in await send("/filter format=pdf", 2)
@@ -50,6 +82,26 @@ async def check_commands(path: Path) -> None:
             assert "min_size" in await send("/filter min_size=-1")
             assert "личный чат" in await send("/filter format=docx", group=True)
             assert "личный чат" in await send("/stats", group=True)
+            assert "/clear_history" in await send("/start")
+            assert "личный чат" in await send("/clear_history", group=True)
+            assert "История уже пуста" in await send("/clear_history", 3)
+            assert "Записей к удалению: 6" in await send("/clear_history")
+            cancel, confirm = choice("Отмена"), choice("Очистить")
+            assert await click(confirm, 2) is None
+            assert await click(confirm, group=True) is None
+            assert await click(cancel) == "Очистка отменена."
+            assert await click(confirm) is None
+            assert "Файлов: 6" in await send("/stats")
+            assert "Записей к удалению: 6" in await send("/clear_history")
+            confirm = choice("Очистить")
+            assert await click(confirm) == "Удалено записей: 6."
+            assert await click(confirm) is None
+            assert "История пока пуста" in await send("/files")
+            assert "условиям файлов нет" in await send("/filter format=docx")
+            assert "История пока пуста" in await send("/stats")
+            assert "Файл №1 · report.pdf" in await send("/files", 2)
+            assert "Файлов: 1" in await send("/stats", 2)
+
 
 
 def test_stats_second_page_keeps_totals(history_db: Path) -> None:

@@ -7,24 +7,27 @@ from tempfile import TemporaryDirectory
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import Message
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiohttp import ClientError
 
 from metabot.filters import FileFilter, parse_options
 from metabot.metadata import FileCard, extract_metadata, format_card
 from metabot.stats import FormatStats, format_stats
-from metabot.storage import PAGE_SIZE, HistoryItem, init_db, list_files, save_card
+from metabot.storage import (
+    PAGE_SIZE, HistoryItem, finish_history_clear, init_db, list_files, prepare_history_clear, save_card,
+)
 
 
 DOWNLOAD_LIMIT = 4 * 1024 * 1024 * 1024
 dp = Dispatcher()
 FILTER_HELP = (
     "Поиск по своим файлам. Условия можно сочетать. Размер — в байтах.\n"
-    "/filter format=pdf author=SergeyT max_size=100000\n"
-    '/filter author="Хирьянова К.А."\n'
+    "/filter format=pdf author=DemoTeam max_size=100000\n"
+    '/filter author="Учебная группа"\n'
     '/filter author="" — файлы без автора\n'
-    "/filter format=docx modified=2026-12-03\n"
-    "/filter created=2026-11-01..2026-12-01 min_size=1000\n"
+    "/filter format=docx modified=2026-01-15\n"
+    "/filter created=2026-01-01..2026-01-31 min_size=1000\n"
     "Поддерживаются открытые границы дат. Для следующей страницы добавь page=2.\n"
     "/stats принимает те же условия."
 )
@@ -34,7 +37,8 @@ FILTER_HELP = (
 async def start(message: Message) -> None:
     await message.answer(
         "Пришли файл как документ. Я читаю EXIF у JPEG и свойства PDF и DOCX.\n"
-        "/files — история, /filter — поиск, /stats — статистика."
+        "/files — история, /filter — поиск, /stats — статистика.\n"
+        "/clear_history — очистить свою историю."
     )
 
 
@@ -114,6 +118,56 @@ async def history(message: Message, command: CommandObject, db_path: Path) -> No
     except sqlite3.Error:
         text = "Не удалось открыть историю. Попробуй позже."
     await message.answer(text)
+
+
+class ClearChoice(CallbackData, prefix="clear_history"):
+    token: str
+    delete: bool
+
+
+@dp.message(Command("clear_history"))
+async def ask_to_clear_history(message: Message, db_path: Path) -> None:
+    if message.chat.type != "private" or message.from_user is None:
+        await message.answer("Открой личный чат с ботом и отправь /clear_history.")
+        return
+    try:
+        request = await asyncio.to_thread(prepare_history_clear, db_path, message.from_user.id)
+    except sqlite3.Error:
+        await message.answer("Не удалось открыть историю. Попробуй позже.")
+        return
+    if request is None:
+        await message.answer("История уже пуста.")
+        return
+    token, count = request
+    buttons = [
+        InlineKeyboardButton(text=label, callback_data=ClearChoice(token=token, delete=delete).pack())
+        for label, delete in (("Очистить", True), ("Отмена", False))
+    ]
+    await message.answer(
+        f"Записей к удалению: {count}. Очистить их из твоей истории? Сообщения в чате сохранятся.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]),
+    )
+
+
+@dp.callback_query(ClearChoice.filter())
+async def complete_history_clear(query: CallbackQuery, callback_data: ClearChoice, db_path: Path) -> None:
+    message = query.message
+    if not isinstance(message, Message) or message.chat.type != "private" or message.chat.id != query.from_user.id:
+        await query.answer("Открой свою историю в личном чате.")
+        return
+    try:
+        removed = await asyncio.to_thread(
+            finish_history_clear, db_path, query.from_user.id, callback_data.token, delete=callback_data.delete,
+        )
+    except sqlite3.Error:
+        await query.answer("Не удалось открыть историю. Попробуй ещё раз.")
+        return
+    if removed is None:
+        await query.answer("Этот запрос уже недействителен.")
+        return
+    await query.answer()
+    text = f"Удалено записей: {removed}." if callback_data.delete else "Очистка отменена."
+    await message.edit_text(text)
 
 
 @dp.message(F.document)

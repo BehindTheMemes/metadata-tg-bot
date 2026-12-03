@@ -61,7 +61,7 @@ def parse_options(arguments: str) -> tuple[FileFilter, int]:
     try:
         tokens = shlex.split(arguments)
     except ValueError as error:
-        raise ValueError('Проверь кавычки. Пример: author="Хирьянова К.А."') from error
+        raise ValueError('Проверь кавычки. Пример: author="Учебная группа"') from error
     options: dict[str, str] = {}
     for token in tokens:
         key, separator, value = token.partition("=")
