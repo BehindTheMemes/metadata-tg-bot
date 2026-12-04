@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from metabot.metadata import extract_metadata
+from metabot.metadata import FileCard, extract_metadata
 from metabot.storage import init_db, save_card
 
 
@@ -18,6 +18,10 @@ def history_db(tmp_path: Path) -> Path:
     uploaded = datetime(2026, 12, 10, tzinfo=UTC)
     for user, names in ((1, examples), (2, ("report.pdf",))):
         for number, name in enumerate(names, 1):
-            card = extract_metadata(EXAMPLES / name, name)
+            if name == "sample.xyz":
+                # Так этот файл был сохранён в истории до подключения ExifTool.
+                card = FileCard(name, (EXAMPLES / name).stat().st_size)
+            else:
+                card = extract_metadata(EXAMPLES / name, name)
             save_card(path, user_id=user, chat_id=user, message_id=number, uploaded_at=uploaded, card=card)
     return path

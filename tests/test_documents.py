@@ -111,4 +111,5 @@ def test_extensionless_docx_and_ordinary_zip(tmp_path: Path) -> None:
     with ZipFile(path, "w") as package:
         package.writestr("cat.txt", "meow")
     card = extract_metadata(path, path.name)
-    assert card.document is None and card.note is None
+    assert card.document is None or card.document.format == "ZIP"
+    assert card.note is None

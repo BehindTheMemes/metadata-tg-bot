@@ -1,12 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from struct import error as StructError
 
 from PIL import ExifTags, Image
 
+from metabot.display import format_size
 from metabot.documents import DocumentInfo, looks_like_docx, read_docx, read_pdf
 from metabot.errors import MetadataReadError as MetadataReadError
-
+from metabot.extra import read_extra
 
 JPEG_EXTENSIONS = {".jpg", ".jpeg", ".jpe", ".jfif"}
 
@@ -25,6 +26,7 @@ class FileCard:
     jpeg: JpegInfo | None = None
     note: str | None = None
     document: DocumentInfo | None = None
+    extra: dict[str, str] = field(default_factory=dict)
 
     @property
     def extension(self) -> str:
@@ -65,6 +67,8 @@ def extract_metadata(path: Path, original_name: str) -> FileCard:
             card.document = read_docx(path)
         elif card.extension in JPEG_EXTENSIONS:
             card.jpeg = read_jpeg(path)
+        else:
+            card.document, card.extra = read_extra(path)
     except MetadataReadError as error:
         card.note = str(error)
     return card
@@ -74,7 +78,7 @@ def format_card(card: FileCard) -> str:
     lines = [
         f"Имя файла: {card.name[:250]}",
         f"Расширение: {card.extension[:250] or 'не указано'}",
-        f"Размер: {card.size_bytes} байт",
+        f"Размер: {format_size(card.size_bytes)}",
     ]
     if card.jpeg is not None:
         width, height = card.jpeg.resolution
@@ -89,10 +93,17 @@ def format_card(card: FileCard) -> str:
         document = card.document
         lines.append(f"Формат: {document.format}")
         for label, value in (
-            ("Название", document.title), ("Автор", document.author),
-            ("Дата создания", document.created_at), ("Дата изменения", document.modified_at),
+            ("Название", document.title),
+            ("Автор", document.author),
+            ("Дата создания", document.created_at),
+            ("Дата изменения", document.modified_at),
         ):
-            lines.append(f"{label}: {(value or 'не указано')[:250]}")
+            if value or document.format in {"PDF", "DOCX"}:
+                lines.append(f"{label}: {(value or 'не указано')[:250]}")
+
+    for label, detail in card.extra.items():
+        lines.append(f"{label}: {detail[:100]}")    
+    
     if card.note:
         lines.append(card.note)
     return "\n".join(lines)
