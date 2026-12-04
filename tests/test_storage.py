@@ -119,8 +119,9 @@ def test_existing_history_gets_personal_numbers(tmp_path: Path) -> None:
     with closing(sqlite3.connect(db)) as conn:
         rows = conn.execute("SELECT * FROM files ORDER BY id").fetchall()
         # Миграция добавляет столбец в конец и сохраняет все прежние значения.
-        assert [row[:-1] for row in rows] == original_rows
-        assert [row[-1] for row in rows] == [1, 2, 3, 4, 1, 5, 2]
+        assert [row[:-2] for row in rows] == original_rows
+        assert [row[-2] for row in rows] == [1, 2, 3, 4, 1, 5, 2]
+        assert all(row[-1] == "{}" for row in rows)
 
     assert [item.id for item in list_files(db, 20)[0]] == [2, 1]
     card = read_example("report.pdf")
