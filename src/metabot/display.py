@@ -16,7 +16,7 @@ def format_size(byte_count: int) -> str:
     return f"{number} {units[index]}"
 
 
-def cleaned_name(original: str | None) -> str:
+def cleaned_name(original: str | None, output_suffix: str = ".jpg") -> str:
     path = PureWindowsPath(original or "")
     stem = "".join(
         char for char in path.stem
@@ -24,6 +24,10 @@ def cleaned_name(original: str | None) -> str:
     ).strip(" .")
     stem = stem.encode("utf-8")[:220].decode("utf-8", errors="ignore") or "file"
 
-    jpeg_extensions = {".jpg", ".jpeg", ".jpe", ".jfif"}
-    suffix = path.suffix if path.suffix.lower() in jpeg_extensions else ".jpg"
+    aliases = {
+        ".jpg": {".jpg", ".jpeg", ".jpe", ".jfif"},
+        ".opus": {".opus", ".ogg"},
+    }
+    allowed = aliases.get(output_suffix, {output_suffix})
+    suffix = path.suffix if path.suffix.lower() in allowed else output_suffix
     return f"{stem}_cleaned{suffix}"

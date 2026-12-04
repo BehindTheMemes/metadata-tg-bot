@@ -21,11 +21,18 @@ TAGS = {
     "PageCount": "Страниц",
     "CompressorName": "Кодек",
     "Album": "Альбом",
+    "Band": "Исполнитель альбома",
+    "AlbumArtist": "Исполнитель альбома",
+    "Track": "Номер трека",
+    "Genre": "Жанр",
+    "AudioBitrate": "Битрейт",
+    "ChannelMode": "Режим каналов",
 }
 
 COMMON = (
     "FileType", "FileTypeExtension", "Title", "Author",
     "Artist", "Creator", "CreateDate", "ModifyDate",
+    "Year", "RecordingTime",
 )
 
 
@@ -87,5 +94,24 @@ def read_extra(path: Path) -> tuple[DocumentInfo | None, dict[str, str]]:
 
     if values["FileType"].upper() != format_name:
         extra["Тип по содержимому"] = values["FileType"]
+
+    if format_name == "MP3":
+        year = values.get("Year") or values.get("RecordingTime", "")
+        if len(year) >= 4 and year[:4].isdigit():
+            extra["Год"] = year[:4]
+
+        channels = {
+            "Single Channel": "1",
+            "Stereo": "2",
+            "Joint Stereo": "2",
+            "Dual Channel": "2",
+        }
+        mode = values.get("ChannelMode", "")
+        if mode in channels:
+            extra.setdefault("Аудиоканалы", channels[mode])
+
+        rate = values.get("SampleRate", "")
+        if rate.isdecimal():
+            extra["Частота дискретизации"] = f"{rate} Гц"
 
     return properties, extra

@@ -8,10 +8,10 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, FSInputFile
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, FSInputFile, Audio, Document, Voice
 from aiohttp import ClientError
 
-from metabot.cleaning import clean_jpeg
+from metabot.cleaning import clean_copy, clean_jpeg
 from metabot.comparison import compare_files, report_pages
 from metabot.errors import MetadataReadError
 from metabot.display import cleaned_name, format_size
@@ -43,8 +43,8 @@ async def start(message: Message) -> None:
         "Пришли файл как документ: я покажу его размер и доступные встроенные свойства.\n"
         "/files — история, /filter — поиск, /stats — статистика.\n"
         "/compare 1 2 — сравнить файлы по личным номерам.\n"
-        "/clean — получить JPEG без EXIF. Ответь этой командой на свой документ.\n"
-        "/clear_history — очистить свою историю."
+        "/clean — очистить JPEG или аудиофайл. Ответь этой командой на своё вложение.\n"
+        "/clear_history — очистить историю."
     )
 
 
@@ -199,46 +199,77 @@ async def compare(message: Message, command: CommandObject, db_path: Path) -> No
 clean_lock = asyncio.Lock()
 
 
+def attachment(message: Message) -> Document | Audio | Voice | None:
+    return message.document or message.audio or message.voice
+
+
+def upload_name(item: Document | Audio | Voice) -> str:
+    if isinstance(item, (Document, Audio)) and item.file_name:
+        return item.file_name
+
+    suffixes = {
+        "audio/mpeg": ".mp3",
+        "audio/mp4": ".m4a",
+        "audio/x-m4a": ".m4a",
+        "audio/ogg": ".ogg",
+        "audio/flac": ".flac",
+        "audio/wav": ".wav",
+    }
+    mime = (item.mime_type or "").lower().split(";", 1)[0]
+    base = "аудио" if isinstance(item, (Audio, Voice)) else "без имени"
+    return base + suffixes.get(mime, "")
+
+
 @dp.message(Command("clean"))
 async def clean(message: Message, bot: Bot) -> None:
     if message.chat.type != "private" or message.from_user is None:
-        await message.answer("Для очистки JPEG открой личный чат с ботом.")
+        await message.answer("Для очистки открой личный чат с ботом.")
         return
 
-    document = message.document
-    if document is None:
+    item = attachment(message)
+
+    if item is None:
         reply = message.reply_to_message
         if reply and reply.from_user and reply.from_user.id == message.from_user.id:
-            document = reply.document
-    if document is None:
-        await message.answer("Ответь /clean на свой JPEG-документ или пришли JPEG как файл с подписью /clean.")
+            item = attachment(reply)
+
+    if item is None:
+        await message.answer(
+            "Ответь /clean на свой файл или пришли его с подписью /clean. "
+            "Форматы: JPEG, MP3, M4A, FLAC, Ogg и WAV."
+        )
         return
-    if document.file_size is not None and document.file_size > DOWNLOAD_LIMIT:
+
+    if item.file_size is not None and item.file_size > DOWNLOAD_LIMIT:
         await message.answer("Файл превышает лимит скачивания бота.")
         return
 
     try:
         with TemporaryDirectory() as folder:
             source = Path(folder) / "original"
-            target = Path(folder) / "clean.jpg"
-            await bot.download(document, destination=source)
+            await bot.download(item, destination=source)
+
             async with clean_lock:
-                await asyncio.to_thread(clean_jpeg, source, target)
+                target, caption = await asyncio.to_thread(clean_copy, source)
+
+            original = item.file_name if isinstance(item, (Document, Audio)) else None
+            filename = cleaned_name(original, target.suffix)
             await message.answer_document(
-                FSInputFile(target, filename=cleaned_name(document.file_name)),
-                caption="Копия JPEG без EXIF.",
+                FSInputFile(target, filename=filename),
+                caption=caption,
             )
     except MetadataReadError as error:
         await message.answer(str(error))
     except (TelegramAPIError, ClientError, OSError):
-        await message.answer("Не удалось скачать документ или отправить копию. Попробуй ещё раз.")
+        await message.answer("Не удалось скачать файл или отправить копию. Попробуй ещё раз.")
 
-@dp.message(F.document)
+@dp.message(F.document | F.audio | F.voice)
 async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
-    document = message.document
+    document = attachment(message)
     if document is None:
         return
-    name = document.file_name or "без имени"
+
+    name = upload_name(document)
     if document.file_size is not None and document.file_size > DOWNLOAD_LIMIT:
         card = FileCard(name, document.file_size, note="Файл превышает лимит скачивания 4 ГБ.")
     else:
@@ -274,7 +305,10 @@ async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
 
 @dp.message()
 async def explain_upload(message: Message) -> None:
-    await message.answer("Выбери скрепку → Файл и отправь оригинал как документ.")
+    await message.answer(
+        "Пришли документ или медиафайл."
+        "Для фотографий выбери «Файл», чтобы сохранить оригинал."
+    )
 
 
 async def main() -> None:
