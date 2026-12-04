@@ -8,8 +8,12 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, FSInputFile
 from aiohttp import ClientError
+
+from metabot.cleaning import clean_jpeg
+from metabot.comparison import compare_files, report_pages
+from metabot.errors import MetadataReadError
 
 from metabot.filters import FileFilter, parse_options
 from metabot.metadata import FileCard, extract_metadata, format_card
@@ -38,6 +42,8 @@ async def start(message: Message) -> None:
     await message.answer(
         "Пришли файл как документ. Я читаю EXIF у JPEG и свойства PDF и DOCX.\n"
         "/files — история, /filter — поиск, /stats — статистика.\n"
+        "/compare 1 2 — сравнить файлы по личным номерам.\n"
+        "/clean — получить JPEG без EXIF. Ответь этой командой на свой документ.\n"
         "/clear_history — очистить свою историю."
     )
 
@@ -169,6 +175,57 @@ async def complete_history_clear(query: CallbackQuery, callback_data: ClearChoic
     text = f"Удалено записей: {removed}." if callback_data.delete else "Очистка отменена."
     await message.edit_text(text)
 
+@dp.message(Command("compare"))
+async def compare(message: Message, command: CommandObject, db_path: Path) -> None:
+    if message.chat.type != "private" or message.from_user is None:
+        await message.answer("Для сравнения открой личный чат с ботом.")
+        return
+    try:
+        lines = await asyncio.to_thread(compare_files, db_path, message.from_user.id, command.args or "")
+    except ValueError as error:
+        await message.answer(str(error))
+        return
+    except sqlite3.Error:
+        await message.answer("Не удалось открыть историю. Попробуй позже.")
+        return
+    for page in report_pages(lines):
+        await message.answer(page)
+
+
+# Крупный JPEG при декодировании занимает в памяти больше места, чем на диске.
+clean_lock = asyncio.Lock()
+
+
+@dp.message(Command("clean"))
+async def clean(message: Message, bot: Bot) -> None:
+    if message.chat.type != "private" or message.from_user is None:
+        await message.answer("Для очистки JPEG открой личный чат с ботом.")
+        return
+
+    document = message.document
+    if document is None:
+        reply = message.reply_to_message
+        if reply and reply.from_user and reply.from_user.id == message.from_user.id:
+            document = reply.document
+    if document is None:
+        await message.answer("Ответь /clean на свой JPEG-документ или пришли JPEG как файл с подписью /clean.")
+        return
+    if document.file_size is not None and document.file_size > DOWNLOAD_LIMIT:
+        await message.answer("Файл превышает лимит скачивания бота.")
+        return
+
+    try:
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "original"
+            target = Path(folder) / "clean.jpg"
+            await bot.download(document, destination=source)
+            async with clean_lock:
+                await asyncio.to_thread(clean_jpeg, source, target)
+            await message.answer_document(FSInputFile(target), caption="Копия JPEG без EXIF.")
+    except MetadataReadError as error:
+        await message.answer(str(error))
+    except (TelegramAPIError, ClientError, OSError):
+        await message.answer("Не удалось скачать документ или отправить копию. Попробуй ещё раз.")
 
 @dp.message(F.document)
 async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:

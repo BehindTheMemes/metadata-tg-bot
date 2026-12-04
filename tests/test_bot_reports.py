@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, Update
+from mypy.dmypy_util import send
 
 from metabot.bot import dp, history_report
 from metabot.filters import FileFilter
@@ -59,6 +60,11 @@ async def check_commands(path: Path) -> None:
         with (patch("aiogram.types.Message.answer", answers),
               patch("aiogram.types.CallbackQuery.answer", acknowledgements),
               patch("aiogram.types.Message.edit_text", edits)):
+            assert "Файл №2 · empty-report.pdf" in await send("/compare 2 1")
+            assert "нет файлов с номерами: 2" in await send("/compare 1 2", 2)
+            assert "личный чат" in await send("/compare 1 2", group=True)
+            assert "/compare" in await send("/compare")
+            assert "Ответь /clean" in await send("/clean")
             help_text = await send("/filter")
             bad_quotes = await send('/filter author="текст')
             assert "max_size" in help_text and "DemoTeam" in help_text
@@ -101,7 +107,7 @@ async def check_commands(path: Path) -> None:
             assert "История пока пуста" in await send("/stats")
             assert "Файл №1 · report.pdf" in await send("/files", 2)
             assert "Файлов: 1" in await send("/stats", 2)
-
+            
 
 
 def test_stats_second_page_keeps_totals(history_db: Path) -> None:
