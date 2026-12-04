@@ -29,7 +29,7 @@ async def check_upload(path: Path) -> None:
 
     async def send_copy(file: FSInputFile, *, caption: str) -> None:
         result = Path(file.path)
-        assert result.name == "clean.jpg" and "без EXIF" in caption
+        assert file.filename == "пример_cleaned.jpg" and "без EXIF" in caption
         with Image.open(result) as img:
             assert img.size == (10, 6) and not img.getexif()
         sent_paths.append(result)

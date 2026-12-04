@@ -12,7 +12,6 @@ class FormatStats:
     format: str
     count: int
     total_bytes: int
-    mean_bytes: float
 
 
 def format_stats(path: Path, user_id: int, filters: FileFilter = FileFilter()) -> list[FormatStats]:
@@ -28,9 +27,8 @@ def format_stats(path: Path, user_id: int, filters: FileFilter = FileFilter()) -
     grouped = frame.groupby("format", as_index=False).agg(
         count=("size_bytes", "size"),
         total_bytes=("size_bytes", "sum"),
-        mean_bytes=("size_bytes", "mean"),
     )
     return [
-        FormatStats(str(label), int(count), int(total), float(mean))
-        for label, count, total, mean in grouped.itertuples(index=False, name=None)
+        FormatStats(str(label), int(count), int(total))
+        for label, count, total in grouped.itertuples(index=False, name=None)
     ]

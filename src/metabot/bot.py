@@ -14,7 +14,7 @@ from aiohttp import ClientError
 from metabot.cleaning import clean_jpeg
 from metabot.comparison import compare_files, report_pages
 from metabot.errors import MetadataReadError
-
+from metabot.display import cleaned_name, format_size
 from metabot.filters import FileFilter, parse_options
 from metabot.metadata import FileCard, extract_metadata, format_card
 from metabot.stats import FormatStats, format_stats
@@ -40,7 +40,7 @@ FILTER_HELP = (
 @dp.message(CommandStart())
 async def start(message: Message) -> None:
     await message.answer(
-        "Пришли файл как документ. Я читаю EXIF у JPEG и свойства PDF и DOCX.\n"
+        "Пришли файл как документ: я покажу его размер и доступные встроенные свойства.\n"
         "/files — история, /filter — поиск, /stats — статистика.\n"
         "/compare 1 2 — сравнить файлы по личным номерам.\n"
         "/clean — получить JPEG без EXIF. Ответь этой командой на свой документ.\n"
@@ -52,7 +52,10 @@ def file_lines(items: list[HistoryItem]) -> list[str]:
     lines = []
     for item in items:
         name = " ".join(item.name.split())[:100]
-        lines.append(f"Файл №{item.id} · {name} · {item.size_bytes} байт · {item.uploaded_at[:10]} UTC")
+        lines.append(
+            f"Файл №{item.id} · {name} · {format_size(item.size_bytes)} · "
+            f"{item.uploaded_at[:10]} UTC"
+        )
     return lines
 
 
@@ -63,12 +66,12 @@ def stats_text(groups: list[FormatStats], page: int) -> str:
         return "На этой странице нет форматов."
     count = sum(group.count for group in groups)
     total = sum(group.total_bytes for group in groups)
-    lines = [f"Файлов: {count} · общий размер: {total:,} Б".replace(",", " ")]
+    lines = [f"Файлов: {count} · общий размер: {format_size(total)}"]
     for group in current:
         label = " ".join(group.format.split())[:100]
-        size = f"{group.total_bytes:,}".replace(",", " ")
-        mean = f"{group.mean_bytes:,.2f}".replace(",", " ").replace(".", ",")
-        lines.append(f"{label} · файлов: {group.count} · сумма: {size} Б · среднее: {mean} Б")
+        lines.append(
+            f"{label} · файлов: {group.count} · сумма: {format_size(group.total_bytes)}"
+        )
     if start + PAGE_SIZE < len(groups):
         lines.append(f"Следующая страница: повтори команду с page={page + 1}.")
     return "\n".join(lines)
@@ -221,7 +224,10 @@ async def clean(message: Message, bot: Bot) -> None:
             await bot.download(document, destination=source)
             async with clean_lock:
                 await asyncio.to_thread(clean_jpeg, source, target)
-            await message.answer_document(FSInputFile(target), caption="Копия JPEG без EXIF.")
+            await message.answer_document(
+                FSInputFile(target, filename=cleaned_name(document.file_name)),
+                caption="Копия JPEG без EXIF.",
+            )
     except MetadataReadError as error:
         await message.answer(str(error))
     except (TelegramAPIError, ClientError, OSError):
@@ -238,7 +244,10 @@ async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
     else:
         try:
             with TemporaryDirectory() as folder:
-                path = Path(folder) / "upload"
+                suffix = Path(name).suffix.lower()
+                if not (suffix[1:].isascii() and suffix[1:].isalnum() and len(suffix) <= 12):
+                    suffix = ""
+                path = Path(folder) / ("upload" + suffix)
                 await bot.download(document, destination=path)
                 card = await asyncio.to_thread(extract_metadata, path, name)
         except (TelegramAPIError, ClientError, OSError) as error:
@@ -259,7 +268,8 @@ async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
             reply = f"Файл №{file_number}\n{reply}"
         except sqlite3.Error:
             reply += "\nНе удалось сохранить сведения о файле в историю."
-    await message.answer(reply)
+    for page in report_pages(reply.splitlines()):
+        await message.answer(page)
 
 
 @dp.message()

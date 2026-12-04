@@ -76,9 +76,10 @@ async def check_commands(path: Path) -> None:
             assert "Файл №1 · report.pdf" in await send("/filter format=pdf", 2)
             assert "По этим условиям файлов нет" in await send("/filter format=docx", 2)
             stats = await send("/stats")
-            assert "Файлов: 6 · общий размер: 2 681 281 Б" in stats
-            assert "DOCX · файлов: 3 · сумма: 2 353 148 Б · среднее: 784 382,67 Б" in stats
-            assert "PDF · файлов: 2 · сумма: 328 128 Б · среднее: 164 064,00 Б" in stats
+            assert "Файлов: 6 · общий размер: 2,68 МБ" in stats
+            assert "DOCX · файлов: 3 · сумма: 2,35 МБ" in stats
+            assert "PDF · файлов: 2 · сумма: 328,13 КБ" in stats
+            assert "среднее" not in stats
             assert "DOCX" not in await send("/stats", 2)
             assert "Файлов: 1" in await send("/stats author=SergeyT format=pdf")
             assert "История пока пуста" in await send("/stats", 3)
