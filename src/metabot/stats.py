@@ -1,8 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-import pandas as pd
-
 from metabot.filters import FileFilter
 from metabot.storage import history_conditions, history_connection
 
@@ -23,6 +21,9 @@ def format_stats(path: Path, user_id: int, filters: FileFilter = FileFilter()) -
         """, values).fetchall()
     if not rows:
         return []
+    # pandas нужен только для непустого статистического отчёта.
+    import pandas as pd
+
     frame = pd.DataFrame.from_records(rows, columns=["format", "size_bytes"])
     grouped = frame.groupby("format", as_index=False).agg(
         count=("size_bytes", "size"),

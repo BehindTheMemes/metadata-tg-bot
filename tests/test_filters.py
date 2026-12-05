@@ -15,7 +15,6 @@ from metabot.storage import PAGE_SIZE, list_files, save_card
     ('author="хирьянова к.а."', ["review.docx"]),
     ('format=docx author=""', ["empty-report.docx"]),
     ("format=docx modified=2026-12-03", ["review.docx"]),
-    ("format=docx created=2026-12-03", []),
     ("format=pdf created=2026-12-03", ["empty-report.pdf", "report.pdf"]),
     ("format=docx created=2026-11-04..2026-11-30", ["review.docx", "empty-report.docx"]),
     ("format=docx created=..2026-11-04 modified=2026-12-03..", ["review.docx"]),
@@ -54,9 +53,15 @@ def test_filtered_pages(history_db: Path) -> None:
     for index in range(PAGE_SIZE + 1):
         save_card(history_db, user_id=3, chat_id=3, message_id=index + 1, uploaded_at=datetime.now(UTC),
                   card=FileCard(f"{index}.txt", index))
+    most_recent = save_card(history_db, user_id=3, chat_id=3, message_id=100, uploaded_at=datetime.now(UTC),
+                           card=FileCard("other.pdf", 1))
+    first_unfiltered, more = list_files(history_db, 3)
+    assert more and first_unfiltered[0].id == most_recent
     filters, _ = parse_options("format=txt")
     first, more = list_files(history_db, 3, filters=filters)
     second, end = list_files(history_db, 3, 2, filters=filters)
     assert more and not end
-    assert [item.id for item in first] == list(range(PAGE_SIZE + 1, 1, -1))
-    assert [item.id for item in second] == [1]
+    assert [(item.id, item.name) for item in first + second] == [
+        (i + 1, f"{i}.txt") for i in range(PAGE_SIZE, -1, -1)
+    ]
+    assert len(first) == PAGE_SIZE

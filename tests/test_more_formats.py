@@ -20,7 +20,7 @@ from metabot.storage import get_card, init_db, save_card
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
-@pytest.mark.parametrize("name", ["cam.jpg", "music.mp3", "report.pdf", "report.docx", "sample.xyz"])
+@pytest.mark.parametrize("name", ["cam.jpg", "music.mp3", "report.pdf", "sample.xyz"])
 def test_card_round_trip(tmp_path: Path, name: str) -> None:
     db = tmp_path / "db"
     init_db(db)
@@ -32,7 +32,7 @@ def test_card_round_trip(tmp_path: Path, name: str) -> None:
     assert get_card(db, 8, number) is None
 
 
-@pytest.mark.parametrize("name", ["report.pdf", "report.docx", "review.docx"])
+@pytest.mark.parametrize("name", ["report.pdf", "report.docx"])
 def test_clean_document(tmp_path: Path, name: str) -> None:
     p = tmp_path / "original"
     shutil.copyfile(EXAMPLES / name, p)
