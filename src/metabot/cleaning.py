@@ -1,11 +1,11 @@
 import json
 import subprocess
-
 from pathlib import Path
 from struct import error as StructError
 
 from PIL import Image, ImageOps
 
+from metabot.clean_formats import clean_package, clean_pdf, clean_picture
 from metabot.errors import MetadataReadError
 
 
@@ -34,10 +34,10 @@ AUDIO_FORMATS = {
 INPUT_OPTIONS = [
     "-v", "error",
     "-protocol_whitelist", "file",
-    "-format_whitelist", ",".join(AUDIO_FORMATS),
+    "-format_whitelist", ",".join((*AUDIO_FORMATS, "matroska")),
 ]
 
-SUPPORTED = "Очистка доступна для JPEG, MP3, M4A, FLAC, Ogg и WAV."
+SUPPORTED = "Очистка доступна для JPEG, PNG, WebP, GIF, PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP, MP3, M4A, FLAC, Ogg/Opus, WAV, MP4, MOV, MKV и WebM."
 
 
 def run_media(args: list[str]) -> bytes:
@@ -52,7 +52,7 @@ def run_media(args: list[str]) -> bytes:
         )
     except FileNotFoundError as error:
         raise MetadataReadError(
-            "Для очистки аудио нужны FFmpeg и ffprobe на компьютере бота."
+            "Для очистки аудио и видео нужны FFmpeg и ffprobe на компьютере бота."
         ) from error
     except subprocess.TimeoutExpired as error:
         raise MetadataReadError("Обработка заняла слишком много времени.") from error
@@ -66,15 +66,27 @@ def run_media(args: list[str]) -> bytes:
 
 def clean_copy(source: Path) -> tuple[Path, str]:
     with source.open("rb") as stream:
-        if stream.read(3) == b"\xff\xd8\xff":
-            target = source.with_name("clean.jpg")
-            clean_jpeg(source, target)
-            return target, "Копия JPEG без EXIF."
+        header = stream.read(128)
+
+    if header.startswith(b"\xff\xd8\xff"):
+        target = source.with_name("clean.jpg")
+        clean_jpeg(source, target)
+        return target, "Копия JPEG без EXIF."
+    if header.startswith(b"%PDF-"):
+        return clean_pdf(source)
+    if header.startswith(b"PK\x03\x04"):
+        return clean_package(source)
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return clean_picture(source, ".png")
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        return clean_picture(source, ".gif")
+    if header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return clean_picture(source, ".webp")
 
     raw = run_media([
         "ffprobe", *INPUT_OPTIONS,
         "-show_entries",
-        "format=format_name:stream=codec_type,codec_name:stream_disposition=attached_pic",
+        "format=format_name:format_tags=major_brand:stream=codec_type,codec_name:stream_disposition=attached_pic",
         "-of", "json",
         "-i", str(source),
     ])
@@ -83,36 +95,45 @@ def clean_copy(source: Path) -> tuple[Path, str]:
     streams = info.get("streams", [])
     audio = [s for s in streams if s.get("codec_type") == "audio"]
     names = info.get("format", {}).get("format_name", "").split(",")
-    suffix = next((AUDIO_FORMATS[name] for name in names if name in AUDIO_FORMATS), None)
-
-    if not audio or suffix is None:
-        raise MetadataReadError(SUPPORTED)
-
-    for stream_info in streams:
-        if stream_info.get("codec_type") == "audio":
-            continue
-        if (
-            stream_info.get("codec_type") == "video"
-            and stream_info.get("disposition", {}).get("attached_pic")
-        ):
-            continue
-        raise MetadataReadError(
-            "В файле есть дополнительные дорожки. Очистка этой копии недоступна."
-        )
-
-    if suffix == ".ogg" and all(s.get("codec_name") == "opus" for s in audio):
-        suffix = ".opus"
+    video = any(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+                for s in streams)
+    if video:
+        if "mov" in names:
+            brand = info["format"].get("tags", {}).get("major_brand", "").strip()
+            suffix = ".mov" if brand == "qt" else ".mp4"
+        elif "matroska" in names:
+            # FFprobe groups WebM and Matroska together. EBML declares the document type.
+            suffix = ".webm" if b"\x42\x82\x84webm" in header else ".mkv"
+        else:
+            raise MetadataReadError(SUPPORTED)
+        if any(s.get("codec_type") not in {"video", "audio", "subtitle"} or
+               s.get("disposition", {}).get("attached_pic") for s in streams):
+            raise MetadataReadError("У этого видео есть вложения или служебные дорожки. Очистка пропущена.")
+        mapping = "0"
+        caption = "Удалены описательные теги контейнера и дорожек, а также главы. Видео и звук скопированы без перекодирования."
+    else:
+        extension = next((AUDIO_FORMATS[name] for name in names if name in AUDIO_FORMATS), None)
+        if not audio or extension is None:
+            raise MetadataReadError(SUPPORTED)
+        if any(s.get("codec_type") != "audio" and not s.get("disposition", {}).get("attached_pic")
+               for s in streams):
+            raise MetadataReadError("В файле есть дополнительные дорожки. Очистка этой копии недоступна.")
+        suffix = extension
+        if suffix == ".ogg" and all(s.get("codec_name") == "opus" for s in audio):
+            suffix = ".opus"
+        mapping = "0:a"
+        caption = "Аудиокопия без исходных описательных тегов, глав и обложки."
 
     target = source.with_name("clean" + suffix)
     run_media([
         "ffmpeg", "-nostdin", "-n", *INPUT_OPTIONS,
         "-i", str(source),
-        "-map", "0:a",
-        "-c:a", "copy",
+        "-map", mapping,
+        "-c", "copy",
         "-map_metadata", "-1",
         "-map_metadata:s", "-1",
         "-map_chapters", "-1",
         "-fflags", "+bitexact",
         str(target),
     ])
-    return target, "Аудиокопия без исходных описательных тегов, глав и обложки."
+    return target, caption

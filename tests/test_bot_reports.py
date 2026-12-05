@@ -65,6 +65,18 @@ async def check_commands(path: Path) -> None:
             assert "личный чат" in await send("/compare 1 2", group=True)
             assert "/compare" in await send("/compare")
             assert "Ответь /clean" in await send("/clean")
+            card = await send("/file 3")
+            assert "Файл №3" in card and "Имя файла: report.docx" in card
+            assert await send("/file_3") == card
+            history = await send("/files")
+            assert all(f"/file_{n}" in history for n in range(1, 7))
+            assert "нет" in await send("/file_3", 2)
+            assert "личный чат" in await send("/file_3", group=True)
+            assert "Автор:" in card and "Формат: DOCX" in card
+            assert "нет" in await send("/file 3", 2)
+            assert "личный чат" in await send("/file 3", group=True)
+            assert "Укажи" in await send("/file -1")
+            assert "Укажи" in await send("/file 99999999999999999999")
             help_text = await send("/filter")
             bad_quotes = await send('/filter author="текст')
             assert "max_size" in help_text and "DemoTeam" in help_text
@@ -72,6 +84,7 @@ async def check_commands(path: Path) -> None:
                 assert 'author="Учебная группа"' in text
                 assert "Хирьянова" not in text and "SergeyT" not in text
             reply = await send('/filter author="Хирьянова К.А." format=docx')
+            assert "/file_5" in reply and "/file_1" not in reply
             assert "Файл №5 · review.docx" in reply and "report.docx" not in reply
             assert "Файл №1 · report.pdf" in await send("/filter format=pdf", 2)
             assert "По этим условиям файлов нет" in await send("/filter format=docx", 2)
@@ -103,6 +116,7 @@ async def check_commands(path: Path) -> None:
             confirm = choice("Очистить")
             assert await click(confirm) == "Удалено записей: 6."
             assert await click(confirm) is None
+            assert "нет" in await send("/file 3")
             assert "История пока пуста" in await send("/files")
             assert "условиям файлов нет" in await send("/filter format=docx")
             assert "История пока пуста" in await send("/stats")

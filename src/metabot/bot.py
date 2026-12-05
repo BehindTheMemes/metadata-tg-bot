@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,10 +9,10 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, FSInputFile, Audio, Document, Voice
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, FSInputFile, Audio, Document, Video, Voice
 from aiohttp import ClientError
 
-from metabot.cleaning import clean_copy, clean_jpeg
+from metabot.cleaning import SUPPORTED, clean_copy
 from metabot.comparison import compare_files, report_pages
 from metabot.errors import MetadataReadError
 from metabot.display import cleaned_name, format_size
@@ -19,7 +20,7 @@ from metabot.filters import FileFilter, parse_options
 from metabot.metadata import FileCard, extract_metadata, format_card
 from metabot.stats import FormatStats, format_stats
 from metabot.storage import (
-    PAGE_SIZE, HistoryItem, finish_history_clear, init_db, list_files, prepare_history_clear, save_card,
+    PAGE_SIZE, HistoryItem, get_card, finish_history_clear, init_db, list_files, prepare_history_clear, save_card,
 )
 
 
@@ -42,8 +43,9 @@ async def start(message: Message) -> None:
     await message.answer(
         "Пришли файл как документ: я покажу его размер и доступные встроенные свойства.\n"
         "/files — история, /filter — поиск, /stats — статистика.\n"
+        "/file 12 — открыть карточку по личному номеру.\n"
         "/compare 1 2 — сравнить файлы по личным номерам.\n"
-        "/clean — очистить JPEG или аудиофайл. Ответь этой командой на своё вложение.\n"
+        "/clean — получить очищенную копию файла. Ответь этой командой на своё вложение.\n"
         "/clear_history — очистить историю."
     )
 
@@ -54,7 +56,7 @@ def file_lines(items: list[HistoryItem]) -> list[str]:
         name = " ".join(item.name.split())[:100]
         lines.append(
             f"Файл №{item.id} · {name} · {format_size(item.size_bytes)} · "
-            f"{item.uploaded_at[:10]} UTC"
+            f"{item.uploaded_at[:10]} UTC · /file_{item.id}"
         )
     return lines
 
@@ -178,6 +180,30 @@ async def complete_history_clear(query: CallbackQuery, callback_data: ClearChoic
     text = f"Удалено записей: {removed}." if callback_data.delete else "Очистка отменена."
     await message.edit_text(text)
 
+@dp.message(Command("file", re.compile(r"^file_[0-9]{1,19}$")))
+async def show_file(message: Message, command: CommandObject, db_path: Path) -> None:
+    if message.chat.type != "private" or message.from_user is None:
+        await message.answer("Открой личный чат с ботом для просмотра файла.")
+        return
+    arg = (command.args or "").strip()
+    if command.command.startswith("file_"):
+        arg = "" if arg else command.command.removeprefix("file_")
+    if not (arg.isascii() and arg.isdecimal() and len(arg) <= 19 and 1 <= int(arg) < 2**63):
+        await message.answer("Укажи личный номер из /files. Например: /file 12.")
+        return
+    number = int(arg)
+    try:
+        card = await asyncio.to_thread(get_card, db_path, message.from_user.id, number)
+    except sqlite3.Error:
+        await message.answer("Не удалось открыть историю. Попробуй позже.")
+        return
+    if card is None:
+        await message.answer("Такого номера в твоей истории нет.")
+        return
+    for page in report_pages([f"Файл №{number}", *format_card(card).splitlines()]):
+        await message.answer(page)
+
+
 @dp.message(Command("compare"))
 async def compare(message: Message, command: CommandObject, db_path: Path) -> None:
     if message.chat.type != "private" or message.from_user is None:
@@ -199,15 +225,19 @@ async def compare(message: Message, command: CommandObject, db_path: Path) -> No
 clean_lock = asyncio.Lock()
 
 
-def attachment(message: Message) -> Document | Audio | Voice | None:
-    return message.document or message.audio or message.voice
+def attachment(message: Message) -> Document | Audio | Video | Voice | None:
+    return message.document or message.audio or message.video or message.voice
 
 
-def upload_name(item: Document | Audio | Voice) -> str:
-    if isinstance(item, (Document, Audio)) and item.file_name:
+def upload_name(item: Document | Audio | Video | Voice) -> str:
+    if isinstance(item, (Document, Audio, Video)) and item.file_name:
         return item.file_name
 
     suffixes = {
+        "video/mp4": ".mp4",
+        "video/quicktime": ".mov",
+        "video/webm": ".webm",
+        "video/x-matroska": ".mkv",
         "audio/mpeg": ".mp3",
         "audio/mp4": ".m4a",
         "audio/x-m4a": ".m4a",
@@ -217,6 +247,8 @@ def upload_name(item: Document | Audio | Voice) -> str:
     }
     mime = (item.mime_type or "").lower().split(";", 1)[0]
     base = "аудио" if isinstance(item, (Audio, Voice)) else "без имени"
+    if isinstance(item, Video):
+        base = "видео"
     return base + suffixes.get(mime, "")
 
 
@@ -236,7 +268,7 @@ async def clean(message: Message, bot: Bot) -> None:
     if item is None:
         await message.answer(
             "Ответь /clean на свой файл или пришли его с подписью /clean. "
-            "Форматы: JPEG, MP3, M4A, FLAC, Ogg и WAV."
+            + SUPPORTED
         )
         return
 
@@ -252,7 +284,7 @@ async def clean(message: Message, bot: Bot) -> None:
             async with clean_lock:
                 target, caption = await asyncio.to_thread(clean_copy, source)
 
-            original = item.file_name if isinstance(item, (Document, Audio)) else None
+            original = item.file_name if isinstance(item, (Document, Audio, Video)) else None
             filename = cleaned_name(original, target.suffix)
             await message.answer_document(
                 FSInputFile(target, filename=filename),
@@ -263,7 +295,7 @@ async def clean(message: Message, bot: Bot) -> None:
     except (TelegramAPIError, ClientError, OSError):
         await message.answer("Не удалось скачать файл или отправить копию. Попробуй ещё раз.")
 
-@dp.message(F.document | F.audio | F.voice)
+@dp.message(F.document | F.audio | F.video | F.voice)
 async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
     document = attachment(message)
     if document is None:
@@ -306,7 +338,7 @@ async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
 @dp.message()
 async def explain_upload(message: Message) -> None:
     await message.answer(
-        "Пришли документ или медиафайл."
+        "Пришли документ или медиафайл. "
         "Для фотографий выбери «Файл», чтобы сохранить оригинал."
     )
 

@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from metabot.filters import FileFilter, format_label
-from metabot.metadata import FileCard
+from metabot.documents import DocumentInfo
+from metabot.metadata import FileCard, JpegInfo
 
 
 PAGE_SIZE = 10
@@ -199,3 +200,24 @@ def list_files(path: Path, user_id: int, page: int = 1, *,
         """, [*values, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE]).fetchall()
     items = [HistoryItem(*row) for row in rows[:PAGE_SIZE]]
     return items, len(rows) > PAGE_SIZE
+
+
+
+def get_card(path: Path, user_id: int, number: int) -> FileCard | None:
+    with history_connection(path) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            "SELECT * FROM files WHERE user_id = ? AND file_number = ?",
+            (user_id, number),
+        ).fetchone()
+    if row is None:
+        return None
+
+    card = FileCard(row["name"], row["size_bytes"], note=row["note"],
+                    extra=json.loads(row["extra_json"]))
+    if row["format"] == "JPEG" and row["width"] is not None and row["height"] is not None:
+        card.jpeg = JpegInfo((row["width"], row["height"]), row["camera_model"], row["taken_at"])
+    elif row["format"]:
+        card.document = DocumentInfo(row["format"], row["title"], row["author"],
+                                     row["created_at"], row["modified_at"])
+    return card
