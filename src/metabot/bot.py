@@ -24,7 +24,8 @@ from metabot.storage import (
 )
 
 
-DOWNLOAD_LIMIT = 4 * 1024 * 1024 * 1024
+DOWNLOAD_LIMIT = 20 * 1024 * 1024
+DOWNLOAD_LIMIT_MESSAGE = "Файл превышает лимит скачивания Telegram Bot API (20 МБ)."
 dp = Dispatcher()
 FILTER_HELP = (
     "Поиск по своим файлам. Условия можно сочетать. Размер — в байтах.\n"
@@ -273,7 +274,7 @@ async def clean(message: Message, bot: Bot) -> None:
         return
 
     if item.file_size is not None and item.file_size > DOWNLOAD_LIMIT:
-        await message.answer("Файл превышает лимит скачивания бота.")
+        await message.answer(f"{DOWNLOAD_LIMIT_MESSAGE} Для очистки пришли файл меньшего размера.")
         return
 
     try:
@@ -292,8 +293,11 @@ async def clean(message: Message, bot: Bot) -> None:
             )
     except MetadataReadError as error:
         await message.answer(str(error))
-    except (TelegramAPIError, ClientError, OSError):
-        await message.answer("Не удалось скачать файл или отправить копию. Попробуй ещё раз.")
+    except (TelegramAPIError, ClientError, OSError) as error:
+        if isinstance(error, TelegramBadRequest) and "file is too big" in error.message.lower():
+            await message.answer(f"{DOWNLOAD_LIMIT_MESSAGE} Для очистки пришли файл меньшего размера.")
+        else:
+            await message.answer("Не удалось скачать файл или отправить копию. Попробуй ещё раз.")
 
 @dp.message(F.document | F.audio | F.video | F.voice)
 async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
@@ -303,7 +307,7 @@ async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
 
     name = upload_name(document)
     if document.file_size is not None and document.file_size > DOWNLOAD_LIMIT:
-        card = FileCard(name, document.file_size, note="Файл превышает лимит скачивания 4 ГБ.")
+        card = FileCard(name, document.file_size, note=f"{DOWNLOAD_LIMIT_MESSAGE} Доступны только базовые сведения.")
     else:
         try:
             with TemporaryDirectory() as folder:
@@ -316,7 +320,7 @@ async def handle_document(message: Message, bot: Bot, db_path: Path) -> None:
         except (TelegramAPIError, ClientError, OSError) as error:
             note = "Не удалось получить или открыть файл. Попробуй отправить его ещё раз."
             if isinstance(error, TelegramBadRequest) and "file is too big" in error.message.lower():
-                note = "Telegram отклонил скачивание из-за размера файла. Доступны базовые поля."
+                note = DOWNLOAD_LIMIT_MESSAGE
             if document.file_size is None:
                 await message.answer(note)
                 return
